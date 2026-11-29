@@ -82,7 +82,7 @@ return {
   { 'the session names this SDK and version', function()
     local h = harness()
     local req = h.boot()
-    eq(json.decode(req.body).sdk, 'defold/0.2.0')
+    eq(json.decode(req.body).sdk, 'defold/0.2.1')
   end },
 
   -- ---------------------------------------------------------- lifecycle
@@ -429,7 +429,7 @@ return {
     h.boot({ errorCapture = { enabled = true } })
     h.core:trackError('error', 'm', { props = { rs_fp = 'v1:0000000000000000' } })
     eq(h.core.pending[#h.core.pending].data.rs_fp, nil)
-    local huge = string.rep('a', 100000)
+    local huge = string.rep('a ', 50000) -- words, not one long run (a run of 32 or more is a token)
     assert(h.core:captureError({ source = 'uncaught', message = huge, stack = huge }))
     eq(#h.core.pending[#h.core.pending].data.rs_message, 200)
   end },
