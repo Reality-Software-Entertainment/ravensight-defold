@@ -9,19 +9,19 @@ Preview: not yet verified inside Defold on a device; tested with the specs
 under LuaJIT, and in CI with the same specs and a live run against a local
 mock API inside the Defold 1.14 engine on Linux.
 
-Version 0.2.0. See [docs/FEASIBILITY.md](docs/FEASIBILITY.md) for what each
+Version 0.2.1. See [docs/FEASIBILITY.md](docs/FEASIBILITY.md) for what each
 engine API gives and where the SDK degrades.
 
 ## Install
 
 The source is the public repository
 [ravensight-defold](https://github.com/Reality-Software-Entertainment/ravensight-defold).
-Nothing is published to an asset store. Add the archive of its `v0.2.0` tag
+Nothing is published to an asset store. Add the archive of its `v0.2.1` tag
 to your `game.project` dependencies, then Project > Fetch Libraries:
 
 ```
 [project]
-dependencies#0 = https://github.com/Reality-Software-Entertainment/ravensight-defold/archive/refs/tags/v0.2.0.zip
+dependencies#0 = https://github.com/Reality-Software-Entertainment/ravensight-defold/archive/refs/tags/v0.2.1.zip
 ```
 
 The library shares one folder, `ravensight/` (`[library] include_dirs`).
@@ -182,7 +182,7 @@ ravensight.progression("complete", "forest_1", { score = 1200 })
   as `rs_source = "uncaught"`, and a native crash from the last run (the
   engine's crash dump, through the `crash` module) is sent once as
   `rs_source = "crash"`, severity `critical`. Automatic text is scrubbed on
-  the device first (emails, tokens and keys, IP addresses, home folder
+  the device first (emails, tokens and keys, long random strings, IP addresses, home folder
   names, URL queries), with the same rules and cases as the server.
 - Limits per session: 30 captures, 3 for one message pattern, 6 a minute.
   Before the session answer arrives at most 5 are held; they are sent once
