@@ -20,6 +20,7 @@ local Core = require('ravensight.core')
 local Typed = require('ravensight.typed')
 local Gzip = require('ravensight.gzip')
 local Hmac = require('ravensight.hmac')
+local PlaytestControl = require('ravensight.playtest_control')
 
 local M = { VERSION = Core.VERSION, FEEDBACK_CATEGORIES = { 'bug', 'suggestion', 'complaint', 'praise', 'playtest', 'other' } }
 
@@ -235,6 +236,61 @@ local function playtestContext()
   }
 end
 
+-- ------------------------------------------------------- playtest time
+
+-- The playtest pause hook (ravensight/playtest_control.lua). Off unless the
+-- runner set its three variables on a desktop build; the game reads
+-- ravensight.playtestTimeScale() and registers a handler to be paused.
+local timeChannel   -- the channel to the runner, while the hook is on
+local timeCore      -- its state machine
+local timeHandler   -- the game's handler, function(scale) -> true
+local timeStops = false
+local timeLast      -- socket.gettime() at the last tick
+
+local DESKTOP = { Darwin = true, Windows = true, Linux = true }
+
+local function startPlaytestTime(options, info)
+  if options.playtestControl == false or not DESKTOP[tostring(info.system_name)] then return end
+  local P = PlaytestControl
+  if not P.shouldActivate(os.getenv, true, false) then return end
+  local socket = engine('socket')
+  if not (socket and socket.tcp and socket.select and socket.gettime) then return end
+  local port, nonce = P.parseControl(os.getenv('RAVENSIGHT_PLAYTEST_CONTROL'))
+  local runId = os.getenv('RAVENSIGHT_PLAYTEST_RUN_ID')
+  local transport = P.luaSocketTransport(socket, port)
+  timeCore = P.newCore(1, function(scale)
+    if timeHandler then return timeHandler(scale) end
+    return true
+  end)
+  timeChannel = P.newChannel({
+    port = port, nonce = nonce, core = timeCore,
+    hmacHex = function(key, message) return Hmac.hex(key, message) end,
+    randomBytes = function(n) return P.hexToBytes(M._randomHex(n)) end,
+    connect = transport.connect, connected = transport.connected,
+    hello = function()
+      local sys = engine('sys')
+      local ok, engineInfo = pcall(function() return sys.get_engine_info() end)
+      local version = ok and type(engineInfo) == 'table' and engineInfo.version or 'unknown'
+      return {
+        run_id = runId, sdk = 'defold', sdk_version = Core.VERSION,
+        engine = 'Defold ' .. tostring(version),
+        capabilities = timeHandler and P.CAPABILITIES or P.EMPTY_ARRAY,
+        pause_mode = timeHandler and 'callback' or 'none',
+        unscaled_time = timeHandler and (timeStops and 'stops' or 'keeps_running') or 'unknown',
+      }
+    end,
+  })
+  timeLast = socket.gettime()
+end
+
+local function tickPlaytestTime()
+  if not timeChannel or timeChannel.closed then return end
+  local now = engine('socket').gettime()
+  local realMs = math.max(0, (now - timeLast) * 1000)
+  timeLast = now
+  timeChannel.tick(realMs)
+end
+
 -- ------------------------------------------------------------ errors hooks
 
 --- Feeds a Lua error to automatic capture. Installed with
@@ -344,6 +400,8 @@ function M.init(options)
     windowListener = options.windowListener ~= false,
   }
   config.storage = makeStorage(appIdFrom(options, sys), platform == 'Web')
+  -- The pause hook needs no key and is not analytics: it starts first.
+  startPlaytestTime(options, info)
   if not config.enabled then
     log('info', 'disabled by the enabled option; nothing is sent this run')
     return { sessionReady = false, reason = 'disabled' }
@@ -409,6 +467,7 @@ end
 
 --- Runs the batching and retry timers. Call from a script's update().
 function M.update()
+  tickPlaytestTime()
   if not core then return end
   core:update()
   if quitCode ~= nil and core.quitReady and not exited then
@@ -632,11 +691,33 @@ function M.on(name, fn)
   return core:on(name, fn)
 end
 
+--- The scale the game should run its clock at this frame while a playtest
+--- runner holds it: 0 paused, below 1 slowed, otherwise 1. Multiply your
+--- game's dt by it. Always 1 outside a playtest run.
+function M.playtestTimeScale()
+  if timeCore and not (timeChannel and timeChannel.closed) then return timeCore.engineScale() end
+  return 1
+end
+
+--- Registers the game's playtest time handler: fn(scale) applies the scale
+--- (0 paused) to the game's own clock and returns true, or false to refuse.
+--- Register it before the first ravensight.update so the runner hears the
+--- game can be paused; without it the game is played in real time. Pass
+--- unscaledTimeStops = true when nothing in the game runs on real time
+--- while paused. Pass nil to remove it.
+function M.setPlaytestTimeHandler(fn, unscaledTimeStops)
+  assert(fn == nil or type(fn) == 'function', 'ravensight.setPlaytestTimeHandler: pass a function or nil')
+  timeHandler = fn
+  timeStops = unscaledTimeStops == true
+end
+
 --- For the tests only: forget everything so init() can run again.
 function M._reset()
   core, config, initialized, quitCode, exited = nil, nil, false, nil, false
   installedCapture = false
   heldCampaignLink, inertAccountId = nil, nil
+  if timeChannel then timeChannel.close() end
+  timeChannel, timeCore, timeHandler, timeStops, timeLast = nil, nil, nil, false, nil
 end
 function M._core() return core end
 

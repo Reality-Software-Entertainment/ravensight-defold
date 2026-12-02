@@ -81,6 +81,7 @@ nothing else.
 | `appId` | the project title | The save folder name passed to `sys.get_save_file`. |
 | `debug` | `false` | Print informational lines too. |
 | `optional` | `false` | Silence the warning an inert start prints. |
+| `playtestControl` | `true` | `false` keeps the playtest pause hook off for this build, even in a playtest run. See "Playtest time control". |
 
 ## Functions
 
@@ -106,6 +107,8 @@ nothing else.
 | `setCampaignLink(linkId)` | Send a Ravensight campaign link id with the next session. Returns `true`, or `false` and `"invalid_link"`. An HTML5 build reads it from the page address itself. See "Campaign links". |
 | `getDeviceId()`, `getSessionToken()`, `isPlaytest()` | Identity. The session token is `""` until a session opens; pass it to your game server as `joinToken`. |
 | `getStatusReason()` | Why nothing is being sent, or `nil` when ready. |
+| `playtestTimeScale()` | `0` while a playtest runner holds the game paused, below 1 while it slows it, otherwise `1`. See "Playtest time control". |
+| `setPlaytestTimeHandler(fn, unscaledTimeStops)` | Lets a playtest runner pause your game through `fn(scale)`. See "Playtest time control". |
 | `enabled()` | True only while collecting. |
 | `getDeliveryStats()` | Events let go of since launch: `dropped_overflow`, `dropped_too_old`, `dropped_refused`. |
 | `on(name, fn)` | Subscribe to an SDK event; returns an unsubscribe function. |
@@ -421,6 +424,55 @@ line (`--config=ravensight.playtest_token=...`; Defold gives Lua no raw
 command line). In a playtest run the device id is `pt-<runId>` in memory
 only, every request carries `X-Ravensight-Playtest`, nothing is written,
 and the saved opt-out is ignored. `isPlaytest()` says so.
+
+### Playtest time control
+
+A playtest runner can pause your game while its playtester decides what to
+do, slow it down, or run it for an exact stretch of game time, so a slow
+decision never costs the player a life. Defold has no single game clock the
+SDK could stop for every game, so your game does it: multiply the `dt` your
+game logic uses by `ravensight.playtestTimeScale()` and register a handler.
+A game built on a collection proxy can apply the scale with its own
+`set_time_step` message instead.
+
+```lua
+function init(self)
+  -- Register before the first ravensight.update.
+  ravensight.setPlaytestTimeHandler(function(scale) return true end)
+  ravensight.init({ ingestKey = "gt_live_..." })
+end
+
+function update(self, dt)
+  ravensight.update(dt)
+  local game_dt = dt * ravensight.playtestTimeScale() -- 0 while paused
+  -- move things with game_dt
+end
+```
+
+- `ravensight.playtestTimeScale()` is `0` while the runner holds the game
+  paused, a number below 1 while it slows the game, and `1` otherwise. It is
+  always `1` outside a playtest run.
+- `ravensight.setPlaytestTimeHandler(fn, unscaledTimeStops)`: `fn(scale)` is
+  called whenever the scale changes and returns `true` once your game applies
+  it, or `false` to refuse (the runner is told and nothing changes). Pass
+  `unscaledTimeStops = true` when nothing in your game moves on real time
+  while paused. `nil` removes the handler.
+- **A game that does not register the handler is not paused.** Its hello
+  tells the runner it cannot be paused, and the runner plays it in real time,
+  exactly as before.
+
+The hook is off unless the runner launched the game with its three
+variables (`RAVENSIGHT_PLAYTEST_CONTROL`, `RAVENSIGHT_PLAYTEST_TOKEN` and
+`RAVENSIGHT_PLAYTEST_RUN_ID`) on Windows, macOS or Linux, so a player's build
+never opens a socket; engine config keys and the command line do not turn it
+on. It needs no ingest key and sends no analytics. The game connects only to
+`127.0.0.1` through the engine's built in socket module, and each side
+proves it holds the launch's secret before the game obeys anything; the
+secret itself never crosses the socket. A pause always ends: after 30
+seconds without word from the runner (or the time it asked for), or the
+moment the runner goes away, the game runs again at its own speed. On
+Windows, where the engine offers Lua no system random source, the hook's
+handshake challenge comes from the same hashed fallback as the device id.
 
 ## Compatibility
 
