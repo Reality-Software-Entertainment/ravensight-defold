@@ -109,6 +109,7 @@ nothing else.
 | `getStatusReason()` | Why nothing is being sent, or `nil` when ready. |
 | `playtestTimeScale()` | `0` while a playtest runner holds the game paused, below 1 while it slows it, otherwise `1`. See "Playtest time control". |
 | `setPlaytestTimeHandler(fn, unscaledTimeStops)` | Lets a playtest runner pause your game through `fn(scale)`. See "Playtest time control". |
+| `setPlaytestViewProvider(fn)` | Lets a playtest runner read your 3D game's camera and player through `fn()`. See "3D view for the playtest". |
 | `enabled()` | True only while collecting. |
 | `getDeliveryStats()` | Events let go of since launch: `dropped_overflow`, `dropped_too_old`, `dropped_refused`. |
 | `on(name, fn)` | Subscribe to an SDK event; returns an unsubscribe function. |
@@ -477,6 +478,45 @@ seconds without word from the runner (or the time it asked for), or the
 moment the runner goes away, the game runs again at its own speed. The
 hook's handshake challenge comes from the same system generator as the
 device id (`RtlGenRandom` on Windows, `/dev/urandom` on macOS and Linux).
+
+#### 3D view for the playtest
+
+A 3D game can also tell the runner where its camera and player are, so the
+runner can spot a player stuck on the level, fallen out of the world, a
+camera inside a wall or upside down, and moves that go nowhere. It is off
+until you register a view provider, and it needs the time handler too: a
+game whose hello offers no pause offers no view.
+
+```lua
+ravensight.setPlaytestViewProvider(function()
+  if not camera then return nil end -- no 3D view right now (a menu, a loading screen)
+  return {
+    camera = { position = { cx, cy, cz }, forward = { fx, fy, fz }, up = { ux, uy, uz },
+               obstructed = false, obstructed_by = nil },
+    player = { name = "Player", position = { px, py, pz }, velocity = { vx, vy, vz },
+               grounded = true, against_wall = false },        -- optional
+    world = { min = { -30, -1, -30 }, max = { 30, 12, 30 } },   -- optional
+    game_paused = false,                                        -- your own pause menu
+  }
+end)
+```
+
+- Positions are in metres, with Y up. Each vector is a list of three
+  numbers. `forward` and `up` are the camera's directions (any length; the
+  SDK scales them). `obstructed` is true when solid level geometry is inside
+  the camera's near distance, and `obstructed_by` can name it. `world` is the
+  box around the level's solid geometry; without it there is no "fell out of
+  the world" check.
+- The SDK checks the view before it answers: numbers are rounded to 3
+  decimals, names are cleaned and cut to 64 characters, and a view with a
+  number that is not finite or is above 1,000,000, a vector that is not three
+  numbers, or no camera is sent as no view. A provider that raises an error
+  also answers no view; it never stops the game or the runner.
+- Register it next to the time handler, before the first `ravensight.update`,
+  so the hello offers it. `nil` removes it.
+- Only the playtest runner that launched the game reads the view, on the
+  same machine, and only when it asks. Nothing is sent to Ravensight, and
+  nothing is read when no runner asks.
 
 ## Compatibility
 

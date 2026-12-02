@@ -282,6 +282,7 @@ local timeChannel   -- the channel to the runner, while the hook is on
 local timeCore      -- its state machine
 local timeHandler   -- the game's handler, function(scale) -> true
 local timeStops = false
+local viewProvider  -- the game's 3D view provider, function() -> view or nil
 local timeLast      -- socket.gettime() at the last tick
 
 local DESKTOP = { Darwin = true, Windows = true, Linux = true }
@@ -299,6 +300,7 @@ local function startPlaytestTime(options, info)
     if timeHandler then return timeHandler(scale) end
     return true
   end)
+  timeCore.viewProvider = viewProvider
   timeChannel = P.newChannel({
     port = port, nonce = nonce, core = timeCore,
     hmacHex = function(key, message) return Hmac.hex(key, message) end,
@@ -306,6 +308,7 @@ local function startPlaytestTime(options, info)
     connect = transport.connect, connected = transport.connected,
     hello = function()
       local pauseMode, unscaledTime, capabilities = P.helloMode(false, timeHandler ~= nil, timeStops)
+      capabilities = P.helloCapabilities(pauseMode, capabilities, viewProvider ~= nil)
       local sys = engine('sys')
       local ok, engineInfo = pcall(function() return sys.get_engine_info() end)
       local version = ok and type(engineInfo) == 'table' and engineInfo.version or 'unknown'
@@ -748,6 +751,25 @@ function M.setPlaytestTimeHandler(fn, unscaledTimeStops)
   timeStops = unscaledTimeStops == true
 end
 
+--- Registers the game's 3D view for the playtest: fn() returns a table in
+--- metres with Y up,
+---   { camera = { position = {x, y, z}, forward = {x, y, z}, up = {x, y, z},
+---                obstructed = false, obstructed_by = 'Wall' },
+---     player = { name = 'Player', position = {...}, velocity = {...},
+---                grounded = true, against_wall = false },   -- optional
+---     world = { min = {x, y, z}, max = {x, y, z} },           -- optional
+---     game_paused = false }
+--- or nil when there is no 3D view right now. Only the playtest runner that
+--- launched the game reads it, on this machine, when it asks; nothing is
+--- sent to Ravensight. Register it with the time handler, before the first
+--- ravensight.update, so the runner hears the game offers it. Pass nil to
+--- remove it.
+function M.setPlaytestViewProvider(fn)
+  assert(fn == nil or type(fn) == 'function', 'ravensight.setPlaytestViewProvider: pass a function or nil')
+  viewProvider = fn
+  if timeCore then timeCore.viewProvider = fn end
+end
+
 --- For the tests only: forget everything so init() can run again.
 function M._reset()
   core, config, initialized, quitCode, exited = nil, nil, false, nil, false
@@ -755,6 +777,7 @@ function M._reset()
   heldCampaignLink, inertAccountId = nil, nil
   if timeChannel then timeChannel.close() end
   timeChannel, timeCore, timeHandler, timeStops, timeLast = nil, nil, nil, false, nil
+  viewProvider = nil
 end
 function M._core() return core end
 
