@@ -75,11 +75,46 @@ local function toHex(bytes)
   return (bytes:gsub('.', function(c) return string.format('%02x', c:byte()) end))
 end
 
---- Random bytes as hex: the operating system's generator where it can be
---- read (/dev/urandom on macOS, Linux, iOS and Android), the browser's
---- crypto.getRandomValues on the web, and otherwise (Windows) a SHA-256
---- over every source that differs between installs and launches, said
---- out loud once. Defold has no Lua call for system random bytes.
+--- LuaJIT's ffi module, or nil (HTML5 runs plain Lua and has none). Defold's
+--- require loads only .lua files, so ffi comes from package.preload. Opening
+--- ffi registers it in package.loaded, and opening it a second time would
+--- reset every C declaration made so far (the game's too), so a loaded copy
+--- is always reused and the preload runs at most once in the process.
+local function loadFfi()
+  local loaded = package.loaded and package.loaded.ffi
+  if type(loaded) == 'table' then return loaded end
+  local ok, ffi = pcall(require, 'ffi')
+  if ok and type(ffi) == 'table' then return ffi end
+  local open = package.preload and package.preload.ffi
+  if type(open) ~= 'function' then return nil end
+  ok, ffi = pcall(open, 'ffi')
+  if not ok or type(ffi) ~= 'table' then return nil end
+  if package.loaded and package.loaded.ffi == nil then package.loaded.ffi = ffi end
+  return ffi
+end
+M._loadFfi = loadFfi
+
+--- n bytes from Windows' system generator, RtlGenRandom (advapi32's
+--- SystemFunction036) through ffi, or nil off Windows or without ffi.
+local function windowsRandom(count)
+  local ffi = loadFfi()
+  if not ffi or ffi.os ~= 'Windows' then return nil end
+  -- Declared on every call: another module opening ffi again clears it.
+  pcall(ffi.cdef, 'unsigned char SystemFunction036(void*, unsigned long);')
+  local okLib, advapi = pcall(ffi.load, 'advapi32')
+  if not okLib then return nil end
+  local buf = ffi.new('uint8_t[?]', count)
+  local okCall, result = pcall(function() return advapi.SystemFunction036(buf, count) end)
+  if not okCall or result == 0 then return nil end
+  return ffi.string(buf, count)
+end
+M._windowsRandom = windowsRandom
+
+--- Random bytes as hex from the operating system's generator:
+--- /dev/urandom on macOS, Linux, iOS and Android, RtlGenRandom through
+--- LuaJIT's ffi on Windows, the browser's crypto.getRandomValues on the
+--- web. Only when none of them answers, a SHA-256 over every source that
+--- differs between installs and launches, said out loud once.
 local warnedRandom = false
 function M._randomHex(count)
   local f = io.open('/dev/urandom', 'rb')
@@ -88,6 +123,8 @@ function M._randomHex(count)
     f:close()
     if bytes and #bytes == count then return toHex(bytes) end
   end
+  local win = windowsRandom(count)
+  if win and #win == count then return toHex(win) end
   local html5 = engine('html5')
   if html5 and html5.run then
     local ok, hex = pcall(html5.run, 'Array.from(crypto.getRandomValues(new Uint8Array(' .. count .. ')),function(b){return("0"+b.toString(16)).slice(-2)}).join("")')
@@ -268,15 +305,15 @@ local function startPlaytestTime(options, info)
     randomBytes = function(n) return P.hexToBytes(M._randomHex(n)) end,
     connect = transport.connect, connected = transport.connected,
     hello = function()
+      local pauseMode, unscaledTime, capabilities = P.helloMode(false, timeHandler ~= nil, timeStops)
       local sys = engine('sys')
       local ok, engineInfo = pcall(function() return sys.get_engine_info() end)
       local version = ok and type(engineInfo) == 'table' and engineInfo.version or 'unknown'
       return {
         run_id = runId, sdk = 'defold', sdk_version = Core.VERSION,
         engine = 'Defold ' .. tostring(version),
-        capabilities = timeHandler and P.CAPABILITIES or P.EMPTY_ARRAY,
-        pause_mode = timeHandler and 'callback' or 'none',
-        unscaled_time = timeHandler and (timeStops and 'stops' or 'keeps_running') or 'unknown',
+        -- No engine clock to stop here: "callback" with a handler, else "none".
+        capabilities = capabilities, pause_mode = pauseMode, unscaled_time = unscaledTime,
       }
     end,
   })

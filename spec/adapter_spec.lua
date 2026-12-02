@@ -296,6 +296,63 @@ return {
     eq(#a, 32)
     assert(a ~= b)
   end },
+  { 'on Windows the random bytes come from RtlGenRandom through ffi', function()
+    local rs = require('ravensight.ravensight')
+    local savedLoaded, savedPreload, savedOpen = package.loaded.ffi, package.preload.ffi, io.open
+    local calls, declared = {}, {}
+    local fakeFfi = {
+      os = 'Windows',
+      cdef = function(text) declared[#declared + 1] = text end,
+      new = function(_, n) return { n = n } end,
+      string = function(buf, n) return string.rep('\171', n) end,
+      load = function(name)
+        eq(name, 'advapi32', 'library')
+        return { SystemFunction036 = function(buf, n) calls[#calls + 1] = n return 1 end }
+      end,
+    }
+    local opened = 0
+    package.loaded.ffi = nil
+    package.preload.ffi = function() opened = opened + 1 package.loaded.ffi = fakeFfi return fakeFfi end
+    io.open = function(path, ...) if path == '/dev/urandom' then return nil end return savedOpen(path, ...) end
+    local ok, err = pcall(function()
+      eq(rs._randomHex(32), string.rep('ab', 32), 'from the system generator')
+      eq(rs._randomHex(16), string.rep('ab', 16), 'again')
+      eq(calls[1], 32, 'asked for 32 bytes')
+      eq(opened, 1, 'ffi opened once, then reused')
+      assert(declared[1]:find('SystemFunction036', 1, true), 'declared')
+      -- a refusal from the system falls back to the hash, never to fixed bytes
+      fakeFfi.load = function() return { SystemFunction036 = function() return 0 end } end
+      local hex = rs._randomHex(32)
+      eq(#hex, 64, 'length')
+      assert(hex ~= string.rep('ab', 32), 'not the refused buffer')
+    end)
+    package.loaded.ffi, package.preload.ffi, io.open = savedLoaded, savedPreload, savedOpen
+    assert(ok, err)
+  end },
+  { 'inside the engine on LuaJIT, ffi is reachable for the system generator', function()
+    -- Under plain LuaJIT this proves nothing about Defold, so it runs only in
+    -- the engine (observed in 1.14.0 on macOS arm64; CI runs it on Linux).
+    local sys = rawget(_G, 'sys')
+    if not (sys and sys.get_engine_info and rawget(_G, 'jit')) then return end
+    local ffi = require('ravensight.ravensight')._loadFfi()
+    assert(type(ffi) == 'table' and type(ffi.os) == 'string', 'ffi in the engine')
+    eq(ffi, package.loaded.ffi, 'registered once')
+    eq(ffi.sizeof(ffi.new('uint8_t[?]', 4)), 4, 'usable')
+  end },
+  { 'ffi is never opened a second time once anything loaded it', function()
+    local rs = require('ravensight.ravensight')
+    local savedLoaded, savedPreload = package.loaded.ffi, package.preload.ffi
+    local mine = { os = 'Linux' }
+    local opened = 0
+    package.loaded.ffi = mine
+    package.preload.ffi = function() opened = opened + 1 return {} end
+    local got = rs._loadFfi()
+    local win = rs._windowsRandom(8)
+    package.loaded.ffi, package.preload.ffi = savedLoaded, savedPreload
+    eq(got, mine, 'the loaded copy')
+    eq(opened, 0, 'never reopened')
+    eq(win, nil, 'not Windows')
+  end },
   { 'session token is exposed for hand-off, empty until a session opens', function()
     local e = fakeEngine()
     e.rs.init({ ingestKey = 'gt_live_k' })

@@ -365,9 +365,10 @@ id goes lowercased, as `campaignLink`, on the session:
 
 - **A random device id per install**: 32 hex characters, a dash and the OS
   name, saved in your game's save folder. It comes from `/dev/urandom` on
-  macOS, Linux, iOS and Android, and from `crypto.getRandomValues` on the
-  web. Defold gives Lua no system random source on Windows, so there it is
-  a SHA-256 over the time and process state. It is never derived from
+  macOS, Linux, iOS and Android, from Windows' own generator
+  (`RtlGenRandom`, reached through LuaJIT's `ffi`) on Windows, and from
+  `crypto.getRandomValues` on the web. Only if none of them answers is it a
+  SHA-256 over the time and process state, said once in the log. It is never derived from
   hardware or an account, and `resetDeviceId()` replaces it.
 - **A salted hash of your own account id**, only when your game calls
   `identify()`, once per session (see "Identify players who sign in").
@@ -454,12 +455,15 @@ end
   always `1` outside a playtest run.
 - `ravensight.setPlaytestTimeHandler(fn, unscaledTimeStops)`: `fn(scale)` is
   called whenever the scale changes and returns `true` once your game applies
-  it, or `false` to refuse (the runner is told and nothing changes). Pass
+  it, or `false` to refuse (the runner is told and nothing changes). When a
+  pause times out or the runner goes away, the game runs again whatever `fn`
+  answers: `playtestTimeScale()` is no longer `0`, and the runner is told if
+  `fn` refused. Pass
   `unscaledTimeStops = true` when nothing in your game moves on real time
   while paused. `nil` removes the handler.
 - **A game that does not register the handler is not paused.** Its hello
-  tells the runner it cannot be paused, and the runner plays it in real time,
-  exactly as before.
+  says `pause_mode` `none`, so the runner plays it in real time, exactly as
+  before.
 
 The hook is off unless the runner launched the game with its three
 variables (`RAVENSIGHT_PLAYTEST_CONTROL`, `RAVENSIGHT_PLAYTEST_TOKEN` and
@@ -470,9 +474,9 @@ on. It needs no ingest key and sends no analytics. The game connects only to
 proves it holds the launch's secret before the game obeys anything; the
 secret itself never crosses the socket. A pause always ends: after 30
 seconds without word from the runner (or the time it asked for), or the
-moment the runner goes away, the game runs again at its own speed. On
-Windows, where the engine offers Lua no system random source, the hook's
-handshake challenge comes from the same hashed fallback as the device id.
+moment the runner goes away, the game runs again at its own speed. The
+hook's handshake challenge comes from the same system generator as the
+device id (`RtlGenRandom` on Windows, `/dev/urandom` on macOS and Linux).
 
 ## Compatibility
 
