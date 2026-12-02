@@ -820,4 +820,78 @@ test('SDK: a view provider without a time handler offers nothing', function()
   if w.restore then w.restore() end
 end)
 
+-- --------------------------------------------- game frames (section 11)
+
+test('SDK: no frames without a provider; a provider is offered last and its capture is held, then flushed', function()
+  local w = bootSdk(SDK_DESKTOP, runnerEnv())
+  w.sdk.setPlaytestTimeHandler(function() return true end)
+  w.tick(16)
+  local hello = shakeHands(w)
+  eq(P.encode(hello.params.capabilities), '["pause","resume","time_scale","advance","state"]', 'no provider, no frame')
+  w.sock.inbox[#w.sock.inbox + 1] = '{"jsonrpc":"2.0","id":1,"method":"frame"}\n'
+  w.tick(16)
+  eq(P.decode(w.sock.sent:match('^([^\n]*)\n')).error.code, -32601, 'unknown method')
+  w.restore()
+
+  local give
+  local png = '\137PNG\r\n\26\n' .. string.rep('y', 40000)
+  w = bootSdk(SDK_DESKTOP, runnerEnv())
+  w.sdk.setPlaytestTimeHandler(function() return true end)
+  w.sdk.setPlaytestViewProvider(function() return nil end)
+  w.sdk.setPlaytestFrameProvider(function(callback) give = callback end)
+  w.tick(16)
+  hello = shakeHands(w)
+  eq(P.encode(hello.params.capabilities), '["pause","resume","time_scale","advance","state","view3d","frame"]', 'frame last')
+  w.sock.inbox[#w.sock.inbox + 1] = '{"jsonrpc":"2.0","id":1,"method":"pause"}\n'
+  w.sock.inbox[#w.sock.inbox + 1] = '{"jsonrpc":"2.0","id":2,"method":"frame"}\n'
+  w.sock.inbox[#w.sock.inbox + 1] = '{"jsonrpc":"2.0","id":3,"method":"state"}\n'
+  w.tick(16)
+  local lines = {}
+  for line in w.sock.sent:gmatch('([^\n]*)\n') do lines[#lines + 1] = P.decode(line) end
+  eq(#lines, 1, 'only the pause before the image arrives')
+  w.sock.sent = ''
+  give(png, 800, 600)
+  w.tick(16)
+  lines = {}
+  for line in w.sock.sent:gmatch('([^\n]*)\n') do lines[#lines + 1] = P.decode(line) end
+  eq(#lines, 2, 'the capture, then the held state')
+  eq(lines[1].id, 2)
+  eq(lines[1].result.paused, true, 'still paused')
+  eq(lines[1].result.frame.width, 800)
+  eq(lines[1].result.frame.bytes, #png)
+  eq(lines[1].result.frame.data, P.base64(png:sub(1, 36864)))
+  eq(lines[2].id, 3)
+  assert(not pcall(w.sdk.setPlaytestFrameProvider, 42), 'only a function or nil')
+  w.restore()
+end)
+
+test('SDK: a frame provider without a time handler offers nothing', function()
+  local w = bootSdk(SDK_DESKTOP, runnerEnv())
+  w.sdk.setPlaytestFrameProvider(function(callback) callback(nil) end)
+  w.tick(16)
+  local hello = P.decode(w.sock.sent:match('^([^\n]*)\n'))
+  eq(hello.params.pause_mode, 'none')
+  eq(#hello.params.capabilities, 0, 'no capabilities')
+  w.restore()
+end)
+
+test("SDK: Defold's crypt.encode_base64 is used when the engine has it", function()
+  local calls = 0
+  _G.crypt = { encode_base64 = function(s) calls = calls + 1 return P.base64(s) end }
+  local w = bootSdk(SDK_DESKTOP, runnerEnv())
+  local ok, err = pcall(function()
+    w.sdk.setPlaytestTimeHandler(function() return true end)
+    w.sdk.setPlaytestFrameProvider(function(callback) callback('abc', 1, 1) end)
+    w.tick(16)
+    shakeHands(w)
+    w.sock.inbox[#w.sock.inbox + 1] = '{"jsonrpc":"2.0","id":1,"method":"frame"}\n'
+    w.tick(16)
+    eq(P.decode(w.sock.sent:match('^([^\n]*)\n')).result.frame.data, 'YWJj')
+    eq(calls, 1, 'crypt used')
+  end)
+  _G.crypt = nil
+  w.restore()
+  assert(ok, err)
+end)
+
 return tests

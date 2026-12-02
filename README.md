@@ -110,6 +110,7 @@ nothing else.
 | `playtestTimeScale()` | `0` while a playtest runner holds the game paused, below 1 while it slows it, otherwise `1`. See "Playtest time control". |
 | `setPlaytestTimeHandler(fn, unscaledTimeStops)` | Lets a playtest runner pause your game through `fn(scale)`. See "Playtest time control". |
 | `setPlaytestViewProvider(fn)` | Lets a playtest runner read your 3D game's camera and player through `fn()`. See "3D view for the playtest". |
+| `setPlaytestFrameProvider(fn)` | Lets a playtest runner see your game's frames through `fn(callback)`. See "Game frames for the playtest". |
 | `enabled()` | True only while collecting. |
 | `getDeliveryStats()` | Events let go of since launch: `dropped_overflow`, `dropped_too_old`, `dropped_refused`. |
 | `on(name, fn)` | Subscribe to an SDK event; returns an unsubscribe function. |
@@ -517,6 +518,41 @@ end)
 - Only the playtest runner that launched the game reads the view, on the
   same machine, and only when it asks. Nothing is sent to Ravensight, and
   nothing is read when no runner asks.
+
+#### Game frames for the playtest
+
+The playtest runner has to see your game. Instead of capturing the screen
+itself (on macOS that needs the Screen Recording permission), it can ask the
+game for a picture of what it just drew. Defold has no Lua call that reads
+the rendered frame, so this is off until you register a frame provider that
+gets the picture some other way, such as a native extension. It needs the
+time handler too: a game whose hello offers no pause offers no frames.
+
+```lua
+ravensight.setPlaytestFrameProvider(function(callback)
+  -- my_capture is your own native extension: it reads the next frame and
+  -- hands back a PNG as a string with its width and height in pixels.
+  my_capture.next_frame_png(function(png, width, height)
+    callback(png, width, height)
+  end)
+end)
+```
+
+- `fn(callback)` takes the next frame and calls
+  `callback(pngBytes, width, height)`, either at once or later (after the
+  frame is drawn), or `callback(nil)` when there is no frame right now. The
+  picture is the whole drawable area of the window at its pixel size.
+- Keep calling `ravensight.update()` every frame, paused or not; a picture
+  handed back later is sent on the next update. A capture works while the
+  runner holds the game paused and runs no game time.
+- A picture that does not arrive within 2 seconds, is empty, is larger than
+  16,384 pixels on a side or 16 MB, or a provider that raises an error is
+  sent as no frame; it never stops the game or the runner.
+- Register it next to the time handler, before the first `ravensight.update`,
+  so the hello offers it. `nil` removes it.
+- Only the playtest runner that launched the game asks for frames, on the
+  same machine. Nothing is sent to Ravensight, and nothing is captured when
+  no runner asks.
 
 ## Compatibility
 

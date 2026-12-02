@@ -283,6 +283,7 @@ local timeCore      -- its state machine
 local timeHandler   -- the game's handler, function(scale) -> true
 local timeStops = false
 local viewProvider  -- the game's 3D view provider, function() -> view or nil
+local frameProvider -- the game's frame provider, function(callback) or nil
 local timeLast      -- socket.gettime() at the last tick
 
 local DESKTOP = { Darwin = true, Windows = true, Linux = true }
@@ -301,6 +302,9 @@ local function startPlaytestTime(options, info)
     return true
   end)
   timeCore.viewProvider = viewProvider
+  timeCore.frameProvider = frameProvider
+  local crypt = engine('crypt')
+  if crypt and type(crypt.encode_base64) == 'function' then timeCore.base64 = crypt.encode_base64 end
   timeChannel = P.newChannel({
     port = port, nonce = nonce, core = timeCore,
     hmacHex = function(key, message) return Hmac.hex(key, message) end,
@@ -308,7 +312,7 @@ local function startPlaytestTime(options, info)
     connect = transport.connect, connected = transport.connected,
     hello = function()
       local pauseMode, unscaledTime, capabilities = P.helloMode(false, timeHandler ~= nil, timeStops)
-      capabilities = P.helloCapabilities(pauseMode, capabilities, viewProvider ~= nil)
+      capabilities = P.helloCapabilities(pauseMode, capabilities, viewProvider ~= nil, frameProvider ~= nil)
       local sys = engine('sys')
       local ok, engineInfo = pcall(function() return sys.get_engine_info() end)
       local version = ok and type(engineInfo) == 'table' and engineInfo.version or 'unknown'
@@ -770,6 +774,22 @@ function M.setPlaytestViewProvider(fn)
   if timeCore then timeCore.viewProvider = fn end
 end
 
+--- Lets the playtest runner see your game's frames (contract section 11).
+--- Defold has no Lua call that reads the rendered frame, so this needs your
+--- own source of it, such as a native extension. fn(callback) takes the next
+--- frame and calls callback(pngBytes, width, height) with a PNG as a string
+--- and its size in pixels, at once or after the frame is drawn, or
+--- callback(nil) when there is no frame. Only the playtest runner that
+--- launched the game reads it, on this machine; nothing is sent to
+--- Ravensight. Register it with the time handler, before the first
+--- ravensight.update, so the runner hears the game offers frames. Pass nil
+--- to remove it.
+function M.setPlaytestFrameProvider(fn)
+  assert(fn == nil or type(fn) == 'function', 'ravensight.setPlaytestFrameProvider: pass a function or nil')
+  frameProvider = fn
+  if timeCore then timeCore.frameProvider = fn end
+end
+
 --- For the tests only: forget everything so init() can run again.
 function M._reset()
   core, config, initialized, quitCode, exited = nil, nil, false, nil, false
@@ -777,7 +797,7 @@ function M._reset()
   heldCampaignLink, inertAccountId = nil, nil
   if timeChannel then timeChannel.close() end
   timeChannel, timeCore, timeHandler, timeStops, timeLast = nil, nil, nil, false, nil
-  viewProvider = nil
+  viewProvider, frameProvider = nil, nil
 end
 function M._core() return core end
 
