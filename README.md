@@ -9,19 +9,19 @@ Preview: not yet verified inside Defold on a device; tested with the specs
 under LuaJIT, and in CI with the same specs and a live run against a local
 mock API inside the Defold 1.14 engine on Linux.
 
-Version 0.2.1. See [docs/FEASIBILITY.md](docs/FEASIBILITY.md) for what each
+Version 0.3.0. See [docs/FEASIBILITY.md](docs/FEASIBILITY.md) for what each
 engine API gives and where the SDK degrades.
 
 ## Install
 
 The source is the public repository
 [ravensight-defold](https://github.com/Reality-Software-Entertainment/ravensight-defold).
-Nothing is published to an asset store. Add the archive of its `v0.2.1` tag
+Nothing is published to an asset store. Add the archive of its `v0.3.0` tag
 to your `game.project` dependencies, then Project > Fetch Libraries:
 
 ```
 [project]
-dependencies#0 = https://github.com/Reality-Software-Entertainment/ravensight-defold/archive/refs/tags/v0.2.1.zip
+dependencies#0 = https://github.com/Reality-Software-Entertainment/ravensight-defold/archive/refs/tags/v0.3.0.zip
 ```
 
 The library shares one folder, `ravensight/` (`[library] include_dirs`).
