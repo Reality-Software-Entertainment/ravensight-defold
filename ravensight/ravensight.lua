@@ -20,6 +20,8 @@ local Core = require('ravensight.core')
 local Typed = require('ravensight.typed')
 local Gzip = require('ravensight.gzip')
 local Hmac = require('ravensight.hmac')
+local PlaytestControl = require('ravensight.playtest_control')
+local PlaytestWeb = require('ravensight.playtest_web')
 
 local M = { VERSION = Core.VERSION, FEEDBACK_CATEGORIES = { 'bug', 'suggestion', 'complaint', 'praise', 'playtest', 'other' } }
 
@@ -74,11 +76,46 @@ local function toHex(bytes)
   return (bytes:gsub('.', function(c) return string.format('%02x', c:byte()) end))
 end
 
---- Random bytes as hex: the operating system's generator where it can be
---- read (/dev/urandom on macOS, Linux, iOS and Android), the browser's
---- crypto.getRandomValues on the web, and otherwise (Windows) a SHA-256
---- over every source that differs between installs and launches, said
---- out loud once. Defold has no Lua call for system random bytes.
+--- LuaJIT's ffi module, or nil (HTML5 runs plain Lua and has none). Defold's
+--- require loads only .lua files, so ffi comes from package.preload. Opening
+--- ffi registers it in package.loaded, and opening it a second time would
+--- reset every C declaration made so far (the game's too), so a loaded copy
+--- is always reused and the preload runs at most once in the process.
+local function loadFfi()
+  local loaded = package.loaded and package.loaded.ffi
+  if type(loaded) == 'table' then return loaded end
+  local ok, ffi = pcall(require, 'ffi')
+  if ok and type(ffi) == 'table' then return ffi end
+  local open = package.preload and package.preload.ffi
+  if type(open) ~= 'function' then return nil end
+  ok, ffi = pcall(open, 'ffi')
+  if not ok or type(ffi) ~= 'table' then return nil end
+  if package.loaded and package.loaded.ffi == nil then package.loaded.ffi = ffi end
+  return ffi
+end
+M._loadFfi = loadFfi
+
+--- n bytes from Windows' system generator, RtlGenRandom (advapi32's
+--- SystemFunction036) through ffi, or nil off Windows or without ffi.
+local function windowsRandom(count)
+  local ffi = loadFfi()
+  if not ffi or ffi.os ~= 'Windows' then return nil end
+  -- Declared on every call: another module opening ffi again clears it.
+  pcall(ffi.cdef, 'unsigned char SystemFunction036(void*, unsigned long);')
+  local okLib, advapi = pcall(ffi.load, 'advapi32')
+  if not okLib then return nil end
+  local buf = ffi.new('uint8_t[?]', count)
+  local okCall, result = pcall(function() return advapi.SystemFunction036(buf, count) end)
+  if not okCall or result == 0 then return nil end
+  return ffi.string(buf, count)
+end
+M._windowsRandom = windowsRandom
+
+--- Random bytes as hex from the operating system's generator:
+--- /dev/urandom on macOS, Linux, iOS and Android, RtlGenRandom through
+--- LuaJIT's ffi on Windows, the browser's crypto.getRandomValues on the
+--- web. Only when none of them answers, a SHA-256 over every source that
+--- differs between installs and launches, said out loud once.
 local warnedRandom = false
 function M._randomHex(count)
   local f = io.open('/dev/urandom', 'rb')
@@ -87,6 +124,8 @@ function M._randomHex(count)
     f:close()
     if bytes and #bytes == count then return toHex(bytes) end
   end
+  local win = windowsRandom(count)
+  if win and #win == count then return toHex(win) end
   local html5 = engine('html5')
   if html5 and html5.run then
     local ok, hex = pcall(html5.run, 'Array.from(crypto.getRandomValues(new Uint8Array(' .. count .. ')),function(b){return("0"+b.toString(16)).slice(-2)}).join("")')
@@ -235,6 +274,82 @@ local function playtestContext()
   }
 end
 
+-- ------------------------------------------------------- playtest time
+
+-- The playtest pause hook (ravensight/playtest_control.lua). Off unless the
+-- runner set its three variables on a desktop build; the game reads
+-- ravensight.playtestTimeScale() and registers a handler to be paused.
+local timeChannel   -- the channel to the runner, while the hook is on
+local timeCore      -- its state machine
+local timeHandler   -- the game's handler, function(scale) -> true
+local timeStops = false
+local viewProvider  -- the game's 3D view provider, function() -> view or nil
+local frameProvider -- the game's frame provider, function(callback) or nil
+local timeLast      -- socket.gettime() at the last tick
+
+local DESKTOP = { Darwin = true, Windows = true, Linux = true }
+
+local function startPlaytestTime(options, info)
+  if options.playtestControl == false or not DESKTOP[tostring(info.system_name)] then return end
+  local P = PlaytestControl
+  if not P.shouldActivate(os.getenv, true, false) then return end
+  local socket = engine('socket')
+  if not (socket and socket.tcp and socket.select and socket.gettime) then return end
+  local port, nonce = P.parseControl(os.getenv('RAVENSIGHT_PLAYTEST_CONTROL'))
+  local runId = os.getenv('RAVENSIGHT_PLAYTEST_RUN_ID')
+  local transport = P.luaSocketTransport(socket, port)
+  timeCore = P.newCore(1, function(scale)
+    if timeHandler then return timeHandler(scale) end
+    return true
+  end)
+  timeCore.viewProvider = viewProvider
+  timeCore.frameProvider = frameProvider
+  local crypt = engine('crypt')
+  if crypt and type(crypt.encode_base64) == 'function' then timeCore.base64 = crypt.encode_base64 end
+  timeChannel = P.newChannel({
+    port = port, nonce = nonce, core = timeCore,
+    hmacHex = function(key, message) return Hmac.hex(key, message) end,
+    randomBytes = function(n) return P.hexToBytes(M._randomHex(n)) end,
+    connect = transport.connect, connected = transport.connected,
+    hello = function()
+      local pauseMode, unscaledTime, capabilities = P.helloMode(false, timeHandler ~= nil, timeStops)
+      capabilities = P.helloCapabilities(pauseMode, capabilities, viewProvider ~= nil, frameProvider ~= nil)
+      local sys = engine('sys')
+      local ok, engineInfo = pcall(function() return sys.get_engine_info() end)
+      local version = ok and type(engineInfo) == 'table' and engineInfo.version or 'unknown'
+      return {
+        run_id = runId, sdk = 'defold', sdk_version = Core.VERSION,
+        engine = 'Defold ' .. tostring(version),
+        -- No engine clock to stop here: "callback" with a handler, else "none".
+        capabilities = capabilities, pause_mode = pauseMode, unscaled_time = unscaledTime,
+      }
+    end,
+  })
+  timeLast = socket.gettime()
+end
+
+-- The 3D view on a web page (contract section 10): an HTML5 build publishes
+-- the view provider's view on a page the playtest runner marked, through
+-- html5.run (Defold's only bridge to the page). Nothing is defined on a
+-- player's page, and nothing is sent anywhere.
+local webView -- the publisher, on an HTML5 build with the hook not switched off
+
+local function startPlaytestWeb(options)
+  if options.playtestControl == false then return end
+  local html5 = engine('html5')
+  if not (html5 and type(html5.run) == 'function') then return end
+  webView = PlaytestWeb.newPublisher(html5.run)
+end
+
+local function tickPlaytestTime()
+  if webView then webView.tick(viewProvider) end
+  if not timeChannel or timeChannel.closed then return end
+  local now = engine('socket').gettime()
+  local realMs = math.max(0, (now - timeLast) * 1000)
+  timeLast = now
+  timeChannel.tick(realMs)
+end
+
 -- ------------------------------------------------------------ errors hooks
 
 --- Feeds a Lua error to automatic capture. Installed with
@@ -344,6 +459,9 @@ function M.init(options)
     windowListener = options.windowListener ~= false,
   }
   config.storage = makeStorage(appIdFrom(options, sys), platform == 'Web')
+  -- The pause hook needs no key and is not analytics: it starts first.
+  startPlaytestTime(options, info)
+  startPlaytestWeb(options)
   if not config.enabled then
     log('info', 'disabled by the enabled option; nothing is sent this run')
     return { sessionReady = false, reason = 'disabled' }
@@ -409,6 +527,7 @@ end
 
 --- Runs the batching and retry timers. Call from a script's update().
 function M.update()
+  tickPlaytestTime()
   if not core then return end
   core:update()
   if quitCode ~= nil and core.quitReady and not exited then
@@ -632,11 +751,72 @@ function M.on(name, fn)
   return core:on(name, fn)
 end
 
+--- The scale the game should run its clock at this frame while a playtest
+--- runner holds it: 0 paused, below 1 slowed, otherwise 1. Multiply your
+--- game's dt by it. Always 1 outside a playtest run.
+function M.playtestTimeScale()
+  if timeCore and not (timeChannel and timeChannel.closed) then return timeCore.engineScale() end
+  return 1
+end
+
+--- Registers the game's playtest time handler: fn(scale) applies the scale
+--- (0 paused) to the game's own clock and returns true, or false to refuse.
+--- Register it before the first ravensight.update so the runner hears the
+--- game can be paused; without it the game is played in real time. Pass
+--- unscaledTimeStops = true when nothing in the game runs on real time
+--- while paused. Pass nil to remove it.
+function M.setPlaytestTimeHandler(fn, unscaledTimeStops)
+  assert(fn == nil or type(fn) == 'function', 'ravensight.setPlaytestTimeHandler: pass a function or nil')
+  timeHandler = fn
+  timeStops = unscaledTimeStops == true
+end
+
+--- Registers the game's 3D view for the playtest: fn() returns a table in
+--- metres with Y up,
+---   { camera = { position = {x, y, z}, forward = {x, y, z}, up = {x, y, z},
+---                obstructed = false, obstructed_by = 'Wall' },
+---     player = { name = 'Player', position = {...}, velocity = {...},
+---                grounded = true, against_wall = false },   -- optional
+---     world = { min = {x, y, z}, max = {x, y, z} },           -- optional
+---     game_paused = false }
+--- or nil when there is no 3D view right now. Only the playtest runner that
+--- launched the game reads it, on this machine, when it asks; nothing is
+--- sent to Ravensight. Register it with the time handler, before the first
+--- ravensight.update, so the runner hears the game offers it. In an HTML5
+--- build it is published instead on a page a playtest runner marked, as
+--- window.__ravensightView3d (contract section 10), through html5.run; a
+--- player's page is never marked. Pass nil to remove it.
+function M.setPlaytestViewProvider(fn)
+  assert(fn == nil or type(fn) == 'function', 'ravensight.setPlaytestViewProvider: pass a function or nil')
+  viewProvider = fn
+  if timeCore then timeCore.viewProvider = fn end
+end
+
+--- Lets the playtest runner see your game's frames (contract section 11).
+--- Defold has no Lua call that reads the rendered frame, so this needs your
+--- own source of it, such as a native extension. fn(callback) takes the next
+--- frame and calls callback(pngBytes, width, height) with a PNG as a string
+--- and its size in pixels, at once or after the frame is drawn, or
+--- callback(nil) when there is no frame. Only the playtest runner that
+--- launched the game reads it, on this machine; nothing is sent to
+--- Ravensight. Register it with the time handler, before the first
+--- ravensight.update, so the runner hears the game offers frames. Pass nil
+--- to remove it.
+function M.setPlaytestFrameProvider(fn)
+  assert(fn == nil or type(fn) == 'function', 'ravensight.setPlaytestFrameProvider: pass a function or nil')
+  frameProvider = fn
+  if timeCore then timeCore.frameProvider = fn end
+end
+
 --- For the tests only: forget everything so init() can run again.
 function M._reset()
   core, config, initialized, quitCode, exited = nil, nil, false, nil, false
   installedCapture = false
   heldCampaignLink, inertAccountId = nil, nil
+  if timeChannel then timeChannel.close() end
+  timeChannel, timeCore, timeHandler, timeStops, timeLast = nil, nil, nil, false, nil
+  webView = nil
+  viewProvider, frameProvider = nil, nil
 end
 function M._core() return core end
 

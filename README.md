@@ -81,6 +81,7 @@ nothing else.
 | `appId` | the project title | The save folder name passed to `sys.get_save_file`. |
 | `debug` | `false` | Print informational lines too. |
 | `optional` | `false` | Silence the warning an inert start prints. |
+| `playtestControl` | `true` | `false` keeps the playtest pause hook off for this build, even in a playtest run. See "Playtest time control". |
 
 ## Functions
 
@@ -106,6 +107,10 @@ nothing else.
 | `setCampaignLink(linkId)` | Send a Ravensight campaign link id with the next session. Returns `true`, or `false` and `"invalid_link"`. An HTML5 build reads it from the page address itself. See "Campaign links". |
 | `getDeviceId()`, `getSessionToken()`, `isPlaytest()` | Identity. The session token is `""` until a session opens; pass it to your game server as `joinToken`. |
 | `getStatusReason()` | Why nothing is being sent, or `nil` when ready. |
+| `playtestTimeScale()` | `0` while a playtest runner holds the game paused, below 1 while it slows it, otherwise `1`. See "Playtest time control". |
+| `setPlaytestTimeHandler(fn, unscaledTimeStops)` | Lets a playtest runner pause your game through `fn(scale)`. See "Playtest time control". |
+| `setPlaytestViewProvider(fn)` | Lets a playtest runner read your 3D game's camera and player through `fn()`. See "3D view for the playtest". |
+| `setPlaytestFrameProvider(fn)` | Lets a playtest runner see your game's frames through `fn(callback)`. See "Game frames for the playtest". |
 | `enabled()` | True only while collecting. |
 | `getDeliveryStats()` | Events let go of since launch: `dropped_overflow`, `dropped_too_old`, `dropped_refused`. |
 | `on(name, fn)` | Subscribe to an SDK event; returns an unsubscribe function. |
@@ -362,9 +367,10 @@ id goes lowercased, as `campaignLink`, on the session:
 
 - **A random device id per install**: 32 hex characters, a dash and the OS
   name, saved in your game's save folder. It comes from `/dev/urandom` on
-  macOS, Linux, iOS and Android, and from `crypto.getRandomValues` on the
-  web. Defold gives Lua no system random source on Windows, so there it is
-  a SHA-256 over the time and process state. It is never derived from
+  macOS, Linux, iOS and Android, from Windows' own generator
+  (`RtlGenRandom`, reached through LuaJIT's `ffi`) on Windows, and from
+  `crypto.getRandomValues` on the web. Only if none of them answers is it a
+  SHA-256 over the time and process state, said once in the log. It is never derived from
   hardware or an account, and `resetDeviceId()` replaces it.
 - **A salted hash of your own account id**, only when your game calls
   `identify()`, once per session (see "Identify players who sign in").
@@ -422,6 +428,141 @@ command line). In a playtest run the device id is `pt-<runId>` in memory
 only, every request carries `X-Ravensight-Playtest`, nothing is written,
 and the saved opt-out is ignored. `isPlaytest()` says so.
 
+### Playtest time control
+
+A playtest runner can pause your game while its playtester decides what to
+do, slow it down, or run it for an exact stretch of game time, so a slow
+decision never costs the player a life. Defold has no single game clock the
+SDK could stop for every game, so your game does it: multiply the `dt` your
+game logic uses by `ravensight.playtestTimeScale()` and register a handler.
+A game built on a collection proxy can apply the scale with its own
+`set_time_step` message instead.
+
+```lua
+function init(self)
+  -- Register before the first ravensight.update.
+  ravensight.setPlaytestTimeHandler(function(scale) return true end)
+  ravensight.init({ ingestKey = "gt_live_..." })
+end
+
+function update(self, dt)
+  ravensight.update(dt)
+  local game_dt = dt * ravensight.playtestTimeScale() -- 0 while paused
+  -- move things with game_dt
+end
+```
+
+- `ravensight.playtestTimeScale()` is `0` while the runner holds the game
+  paused, a number below 1 while it slows the game, and `1` otherwise. It is
+  always `1` outside a playtest run.
+- `ravensight.setPlaytestTimeHandler(fn, unscaledTimeStops)`: `fn(scale)` is
+  called whenever the scale changes and returns `true` once your game applies
+  it, or `false` to refuse (the runner is told and nothing changes). When a
+  pause times out or the runner goes away, the game runs again whatever `fn`
+  answers: `playtestTimeScale()` is no longer `0`, and the runner is told if
+  `fn` refused. Pass
+  `unscaledTimeStops = true` when nothing in your game moves on real time
+  while paused. `nil` removes the handler.
+- **A game that does not register the handler is not paused.** Its hello
+  says `pause_mode` `none`, so the runner plays it in real time, exactly as
+  before.
+
+The hook is off unless the runner launched the game with its three
+variables (`RAVENSIGHT_PLAYTEST_CONTROL`, `RAVENSIGHT_PLAYTEST_TOKEN` and
+`RAVENSIGHT_PLAYTEST_RUN_ID`) on Windows, macOS or Linux, so a player's build
+never opens a socket; engine config keys and the command line do not turn it
+on. It needs no ingest key and sends no analytics. The game connects only to
+`127.0.0.1` through the engine's built in socket module, and each side
+proves it holds the launch's secret before the game obeys anything; the
+secret itself never crosses the socket. A pause always ends: after 30
+seconds without word from the runner (or the time it asked for), or the
+moment the runner goes away, the game runs again at its own speed. The
+hook's handshake challenge comes from the same system generator as the
+device id (`RtlGenRandom` on Windows, `/dev/urandom` on macOS and Linux).
+
+#### 3D view for the playtest
+
+A 3D game can also tell the runner where its camera and player are, so the
+runner can spot a player stuck on the level, fallen out of the world, a
+camera inside a wall or upside down, and moves that go nowhere. It is off
+until you register a view provider, and it needs the time handler too: a
+game whose hello offers no pause offers no view.
+
+```lua
+ravensight.setPlaytestViewProvider(function()
+  if not camera then return nil end -- no 3D view right now (a menu, a loading screen)
+  return {
+    camera = { position = { cx, cy, cz }, forward = { fx, fy, fz }, up = { ux, uy, uz },
+               obstructed = false, obstructed_by = nil },
+    player = { name = "Player", position = { px, py, pz }, velocity = { vx, vy, vz },
+               grounded = true, against_wall = false },        -- optional
+    world = { min = { -30, -1, -30 }, max = { 30, 12, 30 } },   -- optional
+    game_paused = false,                                        -- your own pause menu
+  }
+end)
+```
+
+- Positions are in metres, with Y up. Each vector is a list of three
+  numbers. `forward` and `up` are the camera's directions (any length; the
+  SDK scales them). `obstructed` is true when solid level geometry is inside
+  the camera's near distance, and `obstructed_by` can name it. `world` is the
+  box around the level's solid geometry; without it there is no "fell out of
+  the world" check.
+- The SDK checks the view before it answers: numbers are rounded to 3
+  decimals, names are cleaned and cut to 64 characters, and a view with a
+  number that is not finite or is above 1,000,000, a vector that is not three
+  numbers, or no camera is sent as no view. A provider that raises an error
+  also answers no view; it never stops the game or the runner.
+- Register it next to the time handler, before the first `ravensight.update`,
+  so the hello offers it. `nil` removes it.
+- Only the playtest runner that launched the game reads the view, on the
+  same machine, and only when it asks. Nothing is sent to Ravensight, and
+  nothing is read when no runner asks.
+- In an HTML5 build there is no pause hook, so the same provider is
+  published on the page instead, and only on a page a playtest runner
+  marked (`window.__RAVENSIGHT_PLAYTEST__`): `window.__ravensightView3d()`
+  answers the latest view, checked the same way, or `null`. A player's page
+  is never marked, so nothing is defined there. Defold reaches the page only
+  through `html5.run`, which evaluates text: the SDK passes fixed code with
+  the view as a quoted string, never as code. On a page whose content
+  policy forbids `eval`, `html5.run` fails and the SDK publishes nothing.
+  `playtestControl = false` turns it off.
+
+#### Game frames for the playtest
+
+The playtest runner has to see your game. Instead of capturing the screen
+itself (on macOS that needs the Screen Recording permission), it can ask the
+game for a picture of what it just drew. Defold has no Lua call that reads
+the rendered frame, so this is off until you register a frame provider that
+gets the picture some other way, such as a native extension. It needs the
+time handler too: a game whose hello offers no pause offers no frames.
+
+```lua
+ravensight.setPlaytestFrameProvider(function(callback)
+  -- my_capture is your own native extension: it reads the next frame and
+  -- hands back a PNG as a string with its width and height in pixels.
+  my_capture.next_frame_png(function(png, width, height)
+    callback(png, width, height)
+  end)
+end)
+```
+
+- `fn(callback)` takes the next frame and calls
+  `callback(pngBytes, width, height)`, either at once or later (after the
+  frame is drawn), or `callback(nil)` when there is no frame right now. The
+  picture is the whole drawable area of the window at its pixel size.
+- Keep calling `ravensight.update()` every frame, paused or not; a picture
+  handed back later is sent on the next update. A capture works while the
+  runner holds the game paused and runs no game time.
+- A picture that does not arrive within 2 seconds, is empty, is larger than
+  16,384 pixels on a side or 16 MB, or a provider that raises an error is
+  sent as no frame; it never stops the game or the runner.
+- Register it next to the time handler, before the first `ravensight.update`,
+  so the hello offers it. `nil` removes it.
+- Only the playtest runner that launched the game asks for frames, on the
+  same machine. Nothing is sent to Ravensight, and nothing is captured when
+  no runner asks.
+
 ## Compatibility
 
 | Target | State |
@@ -456,7 +597,9 @@ CI runs both (`.github/workflows/test.yml`).
 
 Install the local checks once per clone: `git config core.hooksPath .githooks`. The pre-push hook then runs this repository's tests before every push, with a time limit, and refuses the push if they fail. CI runs nightly and on demand, not on pushes or pull requests, so this hook is where a change is checked first.
 
-The hook runs `luajit spec/run.lua`, as CI does. The engine job downloads
+The hook runs `luajit spec/run.lua` and `node test/web-publish.mjs` (the
+code the SDK hands `html5.run`, run in a real JavaScript engine against the
+`web` vectors), as CI does. The engine job downloads
 Defold's Linux engine and runs it on a virtual display, so it runs in CI
 only, and the hook says so. `sh .githooks/test-pre-push.sh` tests the
 hook's refuse paths.

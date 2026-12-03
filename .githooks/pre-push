@@ -26,6 +26,8 @@ LIMIT_SECONDS=600
 run_checks() {
   lua=$(command -v luajit) || { echo "pre-push: LuaJIT is needed for the spec suite (brew install luajit)." >&2; return 1; }
   with_limit "$lua" spec/run.lua || return 1
+  node=$(command -v node) || { echo "pre-push: Node is needed for test/web-publish.mjs." >&2; return 1; }
+  with_limit "$node" test/web-publish.mjs "$lua" || return 1
   echo "pre-push: the engine job (the specs and a live run inside Defold's Linux engine on a virtual display, downloaded in CI) cannot run here; it runs in CI only."
 }
 

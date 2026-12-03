@@ -14,7 +14,7 @@ reference says so and nothing here contradicted it.
 | Request timeout | `options.timeout` per request, else `network.http_timeout`. | Possible: 15 s per request. |
 | gzip | `zlib.deflate(string)` returns a zlib (RFC 1950) stream, not gzip. | Possible: the SDK strips the 2 byte header and Adler-32 trailer and adds a gzip header and CRC-32 trailer (pure Lua CRC-32). Observed decoding on the server side of the live test. |
 | HMAC-SHA256 | No hash in the core API (`crypt` is a separate extension). | Possible: pure Lua SHA-256 over the BitOp library, checked against the delivery contract's vectors under LuaJIT and inside the engine. |
-| Random bytes for the device id | No Lua call for system random bytes. | Degraded on Windows only: `/dev/urandom` on macOS, Linux, iOS and Android, `crypto.getRandomValues` through `html5.run` on the web; on Windows a SHA-256 over time and process state, said once in the log. The id is unique per install, not secret. |
+| Random bytes for the device id and the playtest challenge | No Lua call for system random bytes. LuaJIT's `ffi` is present on every LuaJIT target (not HTML5); Defold's `require` loads only `.lua` files, so it is opened through `package.preload.ffi`, which registers it in `package.loaded`. Opening it a second time would reset every C declaration in the process. | Possible: `/dev/urandom` on macOS, Linux, iOS and Android, `RtlGenRandom` (advapi32 `SystemFunction036`) through `ffi` on Windows, reusing a loaded `ffi` and opening it at most once, `crypto.getRandomValues` through `html5.run` on the web. Only if none answers, a SHA-256 over time and process state, said once in the log. The Windows path is covered by a spec with a stand-in `ffi`; not yet run inside the engine on Windows. |
 | Quit hook | No quit callback. `final()` of a script runs on a normal exit; `sys.exit(code)` ends the app. | Degraded: `ravensight.quit(code)` holds the quit for up to 1.5 s while the last batch is sent, then calls `sys.exit`. A window closed by the player reaches `final()`, which cannot wait for a request, so `game_exited` is saved in the queue and sent on the next launch with its original session's origin. |
 | Background hook | `window.set_listener`: `FOCUS_LOST`, `FOCUS_GAINED`, `ICONIFIED`, `DEICONIFIED`, `RESIZED`. The reference does not say which fire on mobile. | Possible as designed: on iOS and Android, focus lost or iconified is the move to the background. Not run on a device. Only one window listener exists; `windowListener = false` lets a game keep its own and forward events. |
 | JSON that escapes correctly | `json.decode` exists; the SDK carries its own encoder for byte-exact, signed bodies. | Possible, covered by the JSON specs. |
@@ -31,7 +31,6 @@ reference says so and nothing here contradicted it.
 - Native crash and Lua error capture cannot chain to another handler.
 - `game_exited` on a player-closed window is delivered on the next launch.
 - No log trail (`rs_trail` is never sent or persisted).
-- Device id randomness on Windows is not from a system generator.
 - No GPU name on the session.
 - A headless (server) Defold build has no HTTP and sends nothing.
 - A campaign link reaches the SDK by itself only in an HTML5 build, from the
