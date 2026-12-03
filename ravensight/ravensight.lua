@@ -21,6 +21,7 @@ local Typed = require('ravensight.typed')
 local Gzip = require('ravensight.gzip')
 local Hmac = require('ravensight.hmac')
 local PlaytestControl = require('ravensight.playtest_control')
+local PlaytestWeb = require('ravensight.playtest_web')
 
 local M = { VERSION = Core.VERSION, FEEDBACK_CATEGORIES = { 'bug', 'suggestion', 'complaint', 'praise', 'playtest', 'other' } }
 
@@ -327,7 +328,21 @@ local function startPlaytestTime(options, info)
   timeLast = socket.gettime()
 end
 
+-- The 3D view on a web page (contract section 10): an HTML5 build publishes
+-- the view provider's view on a page the playtest runner marked, through
+-- html5.run (Defold's only bridge to the page). Nothing is defined on a
+-- player's page, and nothing is sent anywhere.
+local webView -- the publisher, on an HTML5 build with the hook not switched off
+
+local function startPlaytestWeb(options)
+  if options.playtestControl == false then return end
+  local html5 = engine('html5')
+  if not (html5 and type(html5.run) == 'function') then return end
+  webView = PlaytestWeb.newPublisher(html5.run)
+end
+
 local function tickPlaytestTime()
+  if webView then webView.tick(viewProvider) end
   if not timeChannel or timeChannel.closed then return end
   local now = engine('socket').gettime()
   local realMs = math.max(0, (now - timeLast) * 1000)
@@ -446,6 +461,7 @@ function M.init(options)
   config.storage = makeStorage(appIdFrom(options, sys), platform == 'Web')
   -- The pause hook needs no key and is not analytics: it starts first.
   startPlaytestTime(options, info)
+  startPlaytestWeb(options)
   if not config.enabled then
     log('info', 'disabled by the enabled option; nothing is sent this run')
     return { sessionReady = false, reason = 'disabled' }
@@ -766,8 +782,10 @@ end
 --- or nil when there is no 3D view right now. Only the playtest runner that
 --- launched the game reads it, on this machine, when it asks; nothing is
 --- sent to Ravensight. Register it with the time handler, before the first
---- ravensight.update, so the runner hears the game offers it. Pass nil to
---- remove it.
+--- ravensight.update, so the runner hears the game offers it. In an HTML5
+--- build it is published instead on a page a playtest runner marked, as
+--- window.__ravensightView3d (contract section 10), through html5.run; a
+--- player's page is never marked. Pass nil to remove it.
 function M.setPlaytestViewProvider(fn)
   assert(fn == nil or type(fn) == 'function', 'ravensight.setPlaytestViewProvider: pass a function or nil')
   viewProvider = fn
@@ -797,6 +815,7 @@ function M._reset()
   heldCampaignLink, inertAccountId = nil, nil
   if timeChannel then timeChannel.close() end
   timeChannel, timeCore, timeHandler, timeStops, timeLast = nil, nil, nil, false, nil
+  webView = nil
   viewProvider, frameProvider = nil, nil
 end
 function M._core() return core end

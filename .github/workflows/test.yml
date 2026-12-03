@@ -54,6 +54,7 @@ jobs:
       - uses: actions/checkout@v4
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq luajit
       - run: luajit spec/run.lua
+      - run: node test/web-publish.mjs
 
   engine:
     name: Specs and a live run inside the Defold engine

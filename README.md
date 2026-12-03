@@ -518,6 +518,15 @@ end)
 - Only the playtest runner that launched the game reads the view, on the
   same machine, and only when it asks. Nothing is sent to Ravensight, and
   nothing is read when no runner asks.
+- In an HTML5 build there is no pause hook, so the same provider is
+  published on the page instead, and only on a page a playtest runner
+  marked (`window.__RAVENSIGHT_PLAYTEST__`): `window.__ravensightView3d()`
+  answers the latest view, checked the same way, or `null`. A player's page
+  is never marked, so nothing is defined there. Defold reaches the page only
+  through `html5.run`, which evaluates text: the SDK passes fixed code with
+  the view as a quoted string, never as code. On a page whose content
+  policy forbids `eval`, `html5.run` fails and the SDK publishes nothing.
+  `playtestControl = false` turns it off.
 
 #### Game frames for the playtest
 
@@ -588,7 +597,9 @@ CI runs both (`.github/workflows/test.yml`).
 
 Install the local checks once per clone: `git config core.hooksPath .githooks`. The pre-push hook then runs this repository's tests before every push, with a time limit, and refuses the push if they fail. CI runs nightly and on demand, not on pushes or pull requests, so this hook is where a change is checked first.
 
-The hook runs `luajit spec/run.lua`, as CI does. The engine job downloads
+The hook runs `luajit spec/run.lua` and `node test/web-publish.mjs` (the
+code the SDK hands `html5.run`, run in a real JavaScript engine against the
+`web` vectors), as CI does. The engine job downloads
 Defold's Linux engine and runs it on a virtual display, so it runs in CI
 only, and the hook says so. `sh .githooks/test-pre-push.sh` tests the
 hook's refuse paths.
